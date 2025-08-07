@@ -20,20 +20,9 @@ Convert PDF files to markdown using Google Cloud Vision OCR for excellent handwr
 
 ### Installing System Dependencies
 
-#### macOS
 ```bash
 brew install poppler
 ```
-
-#### Ubuntu/Debian
-```bash
-sudo apt-get update
-sudo apt-get install poppler-utils
-```
-
-#### Windows
-Download and install:
-- [Poppler for Windows](https://github.com/oschwartz10612/poppler-windows/releases/) - Add to PATH after installation
 
 ## Installation
 
