@@ -2,10 +2,45 @@
 
 import pathlib
 from collections.abc import Generator
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import NamedTuple
 
 from pdf2image import convert_from_path
 
 from pdf_to_markdown.ocr_engines import get_ocr_engine
+
+
+class OCRResult(NamedTuple):
+    """Result from OCR processing."""
+
+    page_num: int
+    text: str
+    success: bool
+    error: str | None = None
+
+
+def process_page_ocr(page_num: int, img_path: pathlib.Path) -> OCRResult:
+    """Process a single page with OCR.
+
+    Args:
+        page_num: The page number (1-indexed)
+        img_path: Path to the page image file
+
+    Returns:
+        OCRResult with page number, extracted text, and success status
+    """
+    try:
+        ocr_engine = get_ocr_engine()
+
+        ocr_text = ocr_engine.extract_text(img_path)
+        # Clean up trailing whitespace
+        ocr_text = "\n".join(line.rstrip() for line in ocr_text.splitlines())
+
+        return OCRResult(page_num=page_num, text=ocr_text, success=True)
+
+    except Exception as e:
+        error_msg = f"OCR failed for page {page_num}: {e}"
+        return OCRResult(page_num=page_num, text="", success=False, error=error_msg)
 
 
 def write_page(
@@ -67,19 +102,10 @@ def convert_pdf_to_markdown(
 
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    # Initialize Google Cloud Vision OCR engine
+    # Phase 1: Convert PDF to images (threaded via pdf2image)
     if verbose:
-        print("🤖 Initializing Google Cloud Vision OCR...")
-    
-    ocr_engine = get_ocr_engine()
-    
-    if verbose:
-        print("✅ Google Cloud Vision ready")
+        print(f"📄 Phase 1: Converting PDF to images (DPI: {dpi}, threads: {thread_count})...")
 
-    # Convert PDF to images
-    if verbose:
-        print(f"📄 Converting PDF to images (DPI: {dpi})...")
-    
     pages = convert_from_path(
         pdf_path,
         dpi=dpi,
@@ -87,22 +113,63 @@ def convert_pdf_to_markdown(
         thread_count=thread_count,
     )
 
+    # Save all images first
+    image_paths = []
     for i, img in enumerate(pages, start=1):
         img_path = output_dir / f"page-{i:03d}.png"
         img.save(img_path, "PNG")
-
-        # Perform OCR
+        image_paths.append((i, img_path))
         if verbose:
-            print(f"  🔍 Processing page {i} with Google Vision...")
-        
-        ocr_text = ocr_engine.extract_text(img_path)
+            print(f"  📸 Saved page {i} image: {img_path.name}")
 
-        # Clean up trailing whitespace
-        ocr_text = "\n".join(line.rstrip() for line in ocr_text.splitlines())
+    # Phase 2: Parallel OCR processing
+    if verbose:
+        print(
+            f"🤖 Phase 2: Processing {len(image_paths)} pages with Google Vision (threads: {thread_count})..."
+        )
 
-        # Write markdown file
-        md_path = write_page(i, img_path, ocr_text, output_dir)
-        yield i, md_path
+    # Initialize OCR engine once
+    get_ocr_engine()  # This will raise an error if not available
+
+    # Process OCR in parallel
+    ocr_results = {}
+    with ThreadPoolExecutor(max_workers=thread_count) as executor:
+        # Submit all OCR tasks
+        future_to_page = {
+            executor.submit(process_page_ocr, page_num, img_path): page_num
+            for page_num, img_path in image_paths
+        }
+
+        # Collect results as they complete
+        for completed_count, future in enumerate(as_completed(future_to_page), 1):
+            result = future.result()
+            ocr_results[result.page_num] = result
+
+            if verbose:
+                if result.success:
+                    print(
+                        f"  ✅ OCR completed: page {result.page_num} ({completed_count}/{len(image_paths)})"
+                    )
+                else:
+                    print(
+                        f"  ❌ OCR failed: page {result.page_num} ({completed_count}/{len(image_paths)}): {result.error}"
+                    )
+            elif not result.success:
+                print(f"❌ {result.error}")
+
+    # Phase 3: Write markdown files in page order
+    if verbose:
+        print("📝 Phase 3: Writing markdown files...")
+
+    for page_num, img_path in image_paths:
+        result = ocr_results[page_num]
+        if result.success:
+            md_path = write_page(page_num, img_path, result.text, output_dir)
+            yield page_num, md_path
+        else:
+            # Create markdown with error message
+            md_path = write_page(page_num, img_path, f"ERROR: {result.error}", output_dir)
+            yield page_num, md_path
 
 
 def process_multiple_pdfs(
@@ -142,10 +209,10 @@ def process_multiple_pdfs(
         # Process the PDF
         markdown_files = []
         for _, md_path in convert_pdf_to_markdown(
-            pdf_path, 
-            output_dir, 
-            dpi=dpi, 
-            thread_count=thread_count, 
+            pdf_path,
+            output_dir,
+            dpi=dpi,
+            thread_count=thread_count,
             verbose=verbose,
         ):
             markdown_files.append(md_path)

@@ -11,23 +11,22 @@ load_dotenv()
 
 class GoogleVisionOCREngine:
     """Google Cloud Vision API OCR engine."""
-    
+
     def __init__(self):
         """Initialize Google Vision OCR engine."""
         self._client = None
-        
+
     def is_available(self) -> bool:
         """Check if Google Vision API is available."""
         try:
-            from google.cloud import vision
+            import google.cloud.vision  # noqa: F401
+
             # Check if credentials are set
-            creds_path = os.getenv('GOOGLE_APPLICATION_CREDENTIALS')
-            if not creds_path or not os.path.exists(creds_path):
-                return False
-            return True
+            creds_path = os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+            return bool(creds_path and Path(creds_path).exists())
         except ImportError:
             return False
-    
+
     def extract_text(self, image_path: Path) -> str:
         """Extract text using Google Cloud Vision API."""
         if not self.is_available():
@@ -35,29 +34,29 @@ class GoogleVisionOCREngine:
                 "Google Cloud Vision is not available. "
                 "Install google-cloud-vision and set GOOGLE_APPLICATION_CREDENTIALS in .env"
             )
-        
+
         from google.cloud import vision
-        
+
         # Initialize client (cached)
         if self._client is None:
             self._client = vision.ImageAnnotatorClient()
-        
+
         # Read image file
-        with open(image_path, 'rb') as image_file:
+        with image_path.open("rb") as image_file:
             content = image_file.read()
-        
+
         image = vision.Image(content=content)
-        
+
         # Use document_text_detection for better handwriting recognition
         response = self._client.document_text_detection(image=image)
-        
+
         if response.error.message:
-            raise Exception(f'Google Vision API error: {response.error.message}')
-        
+            raise RuntimeError(f"Google Vision API error: {response.error.message}")
+
         # Extract full text
         if response.full_text_annotation:
             return response.full_text_annotation.text
-        
+
         return ""
 
 
